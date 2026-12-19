@@ -1,23 +1,21 @@
 package de.levelstats;
 
-import net.minecraft.network.RegistryByteBuf;
+import io.netty.buffer.ByteBuf;
 import net.minecraft.network.codec.PacketCodec;
 import net.minecraft.network.codec.PacketCodecs;
 import net.minecraft.network.packet.CustomPayload;
 import net.minecraft.util.Identifier;
 
-/** Server -> Client: aktuelle Stat-Level des Spielers. */
-public record StatsPayload(int health, int damage, int speed, int hunger, int dodge) implements CustomPayload {
+import java.util.List;
+
+/** Server -> Client: aktuelle Stat-Level des Spielers (in der Reihenfolge von StatType). */
+public record StatsPayload(List<Integer> levels) implements CustomPayload {
 
     public static final Id<StatsPayload> ID = new Id<>(Identifier.of(LevelStatsMod.MOD_ID, "stats"));
 
-    public static final PacketCodec<RegistryByteBuf, StatsPayload> CODEC = PacketCodec.tuple(
-            PacketCodecs.VAR_INT, StatsPayload::health,
-            PacketCodecs.VAR_INT, StatsPayload::damage,
-            PacketCodecs.VAR_INT, StatsPayload::speed,
-            PacketCodecs.VAR_INT, StatsPayload::hunger,
-            PacketCodecs.VAR_INT, StatsPayload::dodge,
-            StatsPayload::new);
+    public static final PacketCodec<ByteBuf, StatsPayload> CODEC = PacketCodecs.VAR_INT
+            .collect(PacketCodecs.toList())
+            .xmap(StatsPayload::new, StatsPayload::levels);
 
     @Override
     public Id<? extends CustomPayload> getId() {

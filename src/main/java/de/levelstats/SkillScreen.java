@@ -18,7 +18,7 @@ public class SkillScreen extends Screen {
     private static final int RED = 0xFFD05050;
     private static final int GREEN = 0xFF9ACD6A;
 
-    private static final int COL_W = 90;
+    private static final int MAX_COL_W = 90;
     private static final int ROOT_Y = 30;
     private static final int BAR_Y = 72;
     private static final int NODE_Y = 90;
@@ -32,7 +32,9 @@ public class SkillScreen extends Screen {
     }
 
     private int colX(int i) {
-        return width / 2 + (int) ((i - (StatType.values().length - 1) / 2.0) * COL_W);
+        int n = StatType.values().length;
+        int colW = Math.min(MAX_COL_W, (width - 40) / n);
+        return width / 2 + (int) ((i - (n - 1) / 2.0) * colW);
     }
 
     private static Item iconFor(StatType type) {
@@ -42,6 +44,8 @@ public class SkillScreen extends Screen {
             case SPEED -> Items.FEATHER;
             case HUNGER -> Items.COOKED_BEEF;
             case DODGE -> Items.ENDER_PEARL;
+            case WATER -> Items.HEART_OF_THE_SEA;
+            case FALL -> Items.SLIME_BLOCK;
         };
     }
 

@@ -41,8 +41,8 @@ public class LevelStatsMod implements ModInitializer {
                     .copyOnDeath()
                     .initializer(() -> PlayerStats.EMPTY));
 
-    /** Letzter bekannter Erschöpfungswert pro Spieler (für den Hunger-Stat). */
-    private static final Map<UUID, Float> LAST_EXHAUSTION = new HashMap<>();
+    /** Letzter bekannter Hunger- und Sättigungswert pro Spieler: {foodLevel, saturation} (für den Hunger-Stat). */
+    private static final Map<UUID, float[]> LAST_FOOD = new HashMap<>();
 
     @Override
     public void onInitialize() {
@@ -88,14 +88,14 @@ public class LevelStatsMod implements ModInitializer {
             return true;
         });
 
-        // Hunger-Stat: Erschöpfungszuwachs pro Tick um den Bonus verringern
+        // Hunger-Stat: Hunger- und Sättigungsverlust pro Tick teilweise zurückgeben
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
                 reduceHunger(player);
             }
         });
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
-                LAST_EXHAUSTION.remove(handler.getPlayer().getUuid()));
+                LAST_FOOD.remove(handler.getPlayer().getUuid()));
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
             // /levelup <health|damage|speed|hunger|dodge> [anzahl]
@@ -179,19 +179,37 @@ public class LevelStatsMod implements ModInitializer {
         return 1;
     }
 
-    /** Verringert den Hunger: von der in diesem Tick neu hinzugekommenen Erschöpfung wird ein Teil zurückgenommen. */
+    /**
+     * Verringert den Hunger: Verlorene Hungerpunkte werden mit der Bonus-Wahrscheinlichkeit zurückgegeben,
+     * verlorene Sättigung zum Bonus-Anteil. Im Schnitt sinkt der Verbrauch also um den Bonus.
+     */
     private static void reduceHunger(ServerPlayerEntity player) {
         int level = player.getAttachedOrCreate(STATS).get(StatType.HUNGER);
         HungerManager hunger = player.getHungerManager();
-        float current = hunger.getExhaustion();
-        Float last = LAST_EXHAUSTION.get(player.getUuid());
+        int food = hunger.getFoodLevel();
+        float sat = hunger.getSaturationLevel();
+        float[] last = LAST_FOOD.get(player.getUuid());
 
-        if (level > 0 && last != null && current > last) {
-            float refund = (float) ((current - last) * StatType.hungerReduction(level));
-            current -= refund;
-            hunger.setExhaustion(current);
+        if (level > 0 && last != null) {
+            double reduction = StatType.hungerReduction(level);
+            int newFood = food;
+            float newSat = sat;
+
+            int lostFood = (int) last[0] - food;
+            for (int i = 0; i < lostFood; i++) {
+                if (player.getRandom().nextDouble() < reduction) newFood++;
+            }
+            if (sat < last[1]) {
+                newSat += (float) ((last[1] - sat) * reduction);
+            }
+            newSat = Math.min(newSat, newFood);
+
+            if (newFood != food) hunger.setFoodLevel(newFood);
+            if (newSat != sat) hunger.setSaturationLevel(newSat);
+            food = newFood;
+            sat = newSat;
         }
-        LAST_EXHAUSTION.put(player.getUuid(), current);
+        LAST_FOOD.put(player.getUuid(), new float[]{food, sat});
     }
 
     /** Setzt die Attribut-Modifier anhand der gespeicherten Level. */

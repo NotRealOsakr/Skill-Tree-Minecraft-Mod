@@ -5,31 +5,35 @@ import net.minecraft.client.font.TextRenderer;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.item.ItemStack;
-import net.minecraft.text.Text;
 
 import java.util.function.BooleanSupplier;
 
-/** Flacher, goldumrandeter Knopf im Stil eines Skill-Knotens. */
+/**
+ * Flacher, goldumrandeter Knopf im Stil eines Skill-Knotens.
+ * Hinweis: Innerhalb von ButtonWidget gibt es einen eigenen Typ namens "Text",
+ * deshalb wird net.minecraft.text.Text hier immer vollständig ausgeschrieben.
+ */
 public class SkillButton extends ButtonWidget {
 
-    private final Text label;
+    private final net.minecraft.text.Text label;
     private final ItemStack icon;
     private final BooleanSupplier glowing;
 
-    public SkillButton(int x, int y, int w, int h, Text label, ItemStack icon,
+    public SkillButton(int x, int y, int w, int h, net.minecraft.text.Text label, ItemStack icon,
                        BooleanSupplier glowing, PressAction onPress) {
-        super(x, y, w, h, label != null ? label : Text.empty(), onPress, DEFAULT_NARRATION_SUPPLIER);
+        super(x, y, w, h, label != null ? label : net.minecraft.text.Text.empty(), onPress, DEFAULT_NARRATION_SUPPLIER);
         this.label = label;
         this.icon = icon;
         this.glowing = glowing;
     }
 
     @Override
-    public void renderWidget(DrawContext ctx, int mouseX, int mouseY, float delta) {
+    public void drawIcon(DrawContext ctx, int mouseX, int mouseY, float delta) {
         int x = getX(), y = getY(), w = getWidth(), h = getHeight();
         boolean hover = isHovered();
         boolean active = glowing.getAsBoolean();
 
+        // Deckt den Standard-Knopf komplett ab
         int border = !active ? 0xFF4A4332 : hover ? 0xFFFFE9A0 : 0xFFC8A951;
         int inner = hover && active ? 0xFF2E2819 : 0xFF14110B;
         ctx.fill(x, y, x + w, y + h, border);

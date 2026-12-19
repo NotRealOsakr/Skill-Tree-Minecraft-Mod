@@ -1,0 +1,43 @@
+yaml
+name: Mod bauen
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.4.1
+
+      - name: Aktuelle Fabric-Versionen für Minecraft 1.21.11 ermitteln
+        run: |
+          YARN=$(curl -fsSL https://meta.fabricmc.net/v2/versions/yarn/1.21.11 | jq -r '.[0].version')
+          LOADER=$(curl -fsSL https://meta.fabricmc.net/v2/versions/loader | jq -r '[.[] | select(.stable)][0].version')
+          FAPI=$(curl -fsSLG -A "levelstats-build" "https://api.modrinth.com/v2/project/fabric-api/version" \
+            --data-urlencode 'game_versions=["1.21.11"]' --data-urlencode 'loaders=["fabric"]' | jq -r '.[0].version_number')
+          echo "Yarn: $YARN | Loader: $LOADER | Fabric API: $FAPI"
+          for v in "$YARN" "$LOADER" "$FAPI"; do
+            if [ -z "$v" ] || [ "$v" = "null" ]; then echo "Version konnte nicht ermittelt werden"; exit 1; fi
+          done
+          echo "GRADLE_ARGS=-Pyarn_mappings=$YARN -Ploader_version=$LOADER -Pfabric_version=$FAPI" >> "$GITHUB_ENV"
+
+      - name: Mod bauen
+        run: gradle build $GRADLE_ARGS --no-daemon
+
+      - name: Fertige Mod bereitstellen
+        uses: actions/upload-artifact@v4
+        with:
+          name: levelstats-mod
+          path: build/libs/*.jar
+          if-no-files-found: error

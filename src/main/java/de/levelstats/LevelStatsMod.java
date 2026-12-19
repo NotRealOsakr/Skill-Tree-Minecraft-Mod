@@ -98,7 +98,7 @@ public class LevelStatsMod implements ModInitializer {
                 LAST_FOOD.remove(handler.getPlayer().getUuid()));
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
-            // /levelup <health|damage|speed|hunger|dodge> [anzahl]
+            // /levelup <health|damage|speed|hunger|dodge|water|fall> [anzahl]
             LiteralArgumentBuilder<ServerCommandSource> levelup = CommandManager.literal("levelup");
             for (StatType type : StatType.values()) {
                 levelup.then(CommandManager.literal(type.id)
@@ -159,7 +159,7 @@ public class LevelStatsMod implements ModInitializer {
     public static void sendStats(ServerPlayerEntity player) {
         if (!ServerPlayNetworking.canSend(player, StatsPayload.ID)) return;
         PlayerStats s = player.getAttachedOrCreate(STATS);
-        ServerPlayNetworking.send(player, new StatsPayload(s.health(), s.damage(), s.speed(), s.hunger(), s.dodge()));
+        ServerPlayNetworking.send(player, new StatsPayload(s.toList()));
     }
 
     private int showStats(CommandContext<ServerCommandSource> ctx) {
@@ -174,7 +174,7 @@ public class LevelStatsMod implements ModInitializer {
             player.sendMessage(Text.literal(type.displayName + ": " + level + "/" + MAX_LEVEL + "  [" + type.describe(level) + "]  (" + next + ")")
                     .formatted(Formatting.YELLOW), false);
         }
-        player.sendMessage(Text.literal("Skill-Menü: Taste F10  |  oder /levelup <health|damage|speed|hunger|dodge> [anzahl]")
+        player.sendMessage(Text.literal("Skill-Menü: Taste F10  |  oder /levelup <health|damage|speed|hunger|dodge|water|fall> [anzahl]")
                 .formatted(Formatting.GRAY), false);
         return 1;
     }

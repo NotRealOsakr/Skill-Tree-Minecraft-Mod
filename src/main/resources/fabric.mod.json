@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "levelstats",
+  "version": "${version}",
+  "name": "Level Stats",
+  "description": "Tausche XP-Level gegen dauerhafte Verbesserungen von Leben, Schaden, Tempo, Hunger und Ausweichen.",
+  "authors": [
+    "Du"
+  ],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "de.levelstats.LevelStatsMod"
+    ],
+    "client": [
+      "de.levelstats.LevelStatsClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

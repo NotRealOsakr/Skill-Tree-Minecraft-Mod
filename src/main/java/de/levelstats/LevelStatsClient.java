@@ -28,7 +28,7 @@ public class LevelStatsClient implements ClientModInitializer {
                 category));
 
         ClientPlayNetworking.registerGlobalReceiver(StatsPayload.ID, (payload, context) ->
-                stats = new PlayerStats(payload.health(), payload.damage(), payload.speed(), payload.hunger(), payload.dodge()));
+                stats = PlayerStats.fromList(payload.levels()));
 
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> stats = PlayerStats.EMPTY);
 

@@ -7,6 +7,7 @@ import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.item.ItemStack;
 
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * Flacher, goldumrandeter Knopf im Stil eines Skill-Knotens.
@@ -15,13 +16,13 @@ import java.util.function.BooleanSupplier;
  */
 public class SkillButton extends ButtonWidget {
 
-    private final net.minecraft.text.Text label;
+    private final Supplier<net.minecraft.text.Text> label;
     private final ItemStack icon;
     private final BooleanSupplier glowing;
 
-    public SkillButton(int x, int y, int w, int h, net.minecraft.text.Text label, ItemStack icon,
+    public SkillButton(int x, int y, int w, int h, Supplier<net.minecraft.text.Text> label, ItemStack icon,
                        BooleanSupplier glowing, PressAction onPress) {
-        super(x, y, w, h, label != null ? label : net.minecraft.text.Text.empty(), onPress, DEFAULT_NARRATION_SUPPLIER);
+        super(x, y, w, h, net.minecraft.text.Text.empty(), onPress, DEFAULT_NARRATION_SUPPLIER);
         this.label = label;
         this.icon = icon;
         this.glowing = glowing;
@@ -43,9 +44,10 @@ public class SkillButton extends ButtonWidget {
             ctx.drawItem(icon, x + (w - 16) / 2, y + (h - 16) / 2);
         }
         if (label != null) {
+            net.minecraft.text.Text text = label.get();
             TextRenderer tr = MinecraftClient.getInstance().textRenderer;
             int color = active ? 0xFFE8E0C8 : 0xFF6E664F;
-            ctx.drawTextWithShadow(tr, label, x + (w - tr.getWidth(label)) / 2, y + (h - 8) / 2, color);
+            ctx.drawTextWithShadow(tr, text, x + (w - tr.getWidth(text)) / 2, y + (h - 8) / 2, color);
         }
     }
 }

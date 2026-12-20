@@ -1,5 +1,6 @@
 package de.levelstats;
 
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.item.Item;
@@ -26,9 +27,11 @@ public class SkillScreen extends Screen {
 
     private SkillButton[] mainNodes;
     private SkillButton[] tenNodes;
+    /** Bis zu diesem Zeitpunkt (ms) gilt der nächste Klick auf "Zurücksetzen" als Bestätigung. */
+    private long confirmUntil = 0;
 
     public SkillScreen() {
-        super(Text.literal("Skill-Baum"));
+        super(Text.translatable("levelstats.ui.title"));
     }
 
     private int colX(int i) {
@@ -42,10 +45,11 @@ public class SkillScreen extends Screen {
             case HEALTH -> Items.TOTEM_OF_UNDYING;
             case DAMAGE -> Items.DIAMOND_SWORD;
             case SPEED -> Items.FEATHER;
-            case HUNGER -> Items.COOKED_BEEF;
+            case SATURATION -> Items.GOLDEN_CARROT;
             case DODGE -> Items.ENDER_PEARL;
             case WATER -> Items.HEART_OF_THE_SEA;
             case FALL -> Items.SLIME_BLOCK;
+            case RESISTANCE -> Items.IRON_CHESTPLATE;
         };
     }
 
@@ -53,14 +57,18 @@ public class SkillScreen extends Screen {
         return client != null && client.player != null ? client.player.experienceLevel : 0;
     }
 
-    private boolean canBuy(StatType type) {
-        int level = LevelStatsClient.stats.get(type);
-        return level < LevelStatsMod.MAX_LEVEL && xpLevel() >= StatType.costFor(level);
+    /** XP-Level plus freie Skillpunkte: beides kann bezahlen. */
+    private int available() {
+        return xpLevel() + LevelStatsClient.stats.points();
     }
 
-    private void send(StatType type, int amount) {
-        net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.send(
-                new UpgradePayload(type.ordinal(), amount));
+    private boolean canBuy(StatType type) {
+        int level = LevelStatsClient.stats.get(type);
+        return level < LevelStatsMod.MAX_LEVEL && available() >= StatType.costFor(level);
+    }
+
+    private void send(int stat, int amount) {
+        ClientPlayNetworking.send(new UpgradePayload(stat, amount));
     }
 
     @Override
@@ -73,13 +81,27 @@ public class SkillScreen extends Screen {
             StatType type = types[i];
             int cx = colX(i);
             mainNodes[i] = addDrawableChild(new SkillButton(cx - 20, NODE_Y, 40, 40, null,
-                    new ItemStack(iconFor(type)), () -> canBuy(type), b -> send(type, 1)));
-            tenNodes[i] = addDrawableChild(new SkillButton(cx - 20, NODE_Y + 44, 40, 14, Text.literal("+10"),
-                    null, () -> canBuy(type), b -> send(type, 10)));
+                    new ItemStack(iconFor(type)), () -> canBuy(type), b -> send(type.ordinal(), 1)));
+            tenNodes[i] = addDrawableChild(new SkillButton(cx - 20, NODE_Y + 44, 40, 14, () -> Text.literal("+10"),
+                    null, () -> canBuy(type), b -> send(type.ordinal(), 10)));
         }
 
-        addDrawableChild(new SkillButton(width / 2 - 40, height - 22, 80, 16, Text.literal("Schließen"),
-                null, () -> true, b -> close()));
+        addDrawableChild(new SkillButton(width / 2 - 40, height - 22, 80, 16,
+                () -> Text.translatable("levelstats.ui.close"), null, () -> true, b -> close()));
+
+        addDrawableChild(new SkillButton(width / 2 + 50, height - 22, 130, 16,
+                () -> System.currentTimeMillis() < confirmUntil
+                        ? Text.translatable("levelstats.ui.reset_confirm")
+                        : Text.translatable("levelstats.ui.reset"),
+                null, () -> true, b -> {
+                    long now = System.currentTimeMillis();
+                    if (now < confirmUntil) {
+                        confirmUntil = 0;
+                        send(LevelStatsMod.RESET_ID, 0);
+                    } else {
+                        confirmUntil = now + 4000;
+                    }
+                }));
     }
 
     @Override
@@ -100,8 +122,8 @@ public class SkillScreen extends Screen {
         c.fill(x - 1, y1, x + 1, y2, color);
     }
 
-    private void centered(DrawContext c, String s, int cx, int y, int color) {
-        c.drawTextWithShadow(textRenderer, Text.literal(s), cx - textRenderer.getWidth(s) / 2, y, color);
+    private void centered(DrawContext c, Text t, int cx, int y, int color) {
+        c.drawTextWithShadow(textRenderer, t, cx - textRenderer.getWidth(t) / 2, y, color);
     }
 
     @Override
@@ -112,15 +134,17 @@ public class SkillScreen extends Screen {
         PlayerStats stats = LevelStatsClient.stats;
         int cx0 = width / 2;
 
-        // Titel und XP-Anzeige
-        centered(c, "S K I L L - B A U M", cx0, 10, GOLD_BRIGHT);
-        String xp = "XP-Level: " + xpLevel();
-        c.drawTextWithShadow(textRenderer, Text.literal(xp), width - 10 - textRenderer.getWidth(xp), 10, GREEN);
+        // Titel, XP-Level und Skillpunkte
+        centered(c, Text.translatable("levelstats.ui.title"), cx0, 10, GOLD_BRIGHT);
+        Text xp = Text.translatable("levelstats.ui.xp", xpLevel());
+        c.drawTextWithShadow(textRenderer, xp, width - 10 - textRenderer.getWidth(xp), 10, GREEN);
+        Text points = Text.translatable("levelstats.ui.points", stats.points());
+        c.drawTextWithShadow(textRenderer, points, width - 10 - textRenderer.getWidth(points), 21, GOLD_BRIGHT);
 
         // Wurzel
-        c.fill(cx0 - 22, ROOT_Y, cx0 + 22, ROOT_Y + 22, GOLD);
-        c.fill(cx0 - 21, ROOT_Y + 1, cx0 + 21, ROOT_Y + 21, PANEL);
-        centered(c, "SEELE", cx0, ROOT_Y + 7, GOLD_BRIGHT);
+        c.fill(cx0 - 36, ROOT_Y, cx0 + 36, ROOT_Y + 22, GOLD);
+        c.fill(cx0 - 35, ROOT_Y + 1, cx0 + 35, ROOT_Y + 21, PANEL);
+        centered(c, Text.translatable("levelstats.ui.root"), cx0, ROOT_Y + 7, GOLD_BRIGHT);
         vLine(c, cx0, ROOT_Y + 22, BAR_Y, GOLD);
 
         int chainBottom = height - 70;
@@ -137,8 +161,9 @@ public class SkillScreen extends Screen {
             vLine(c, cx, BAR_Y, NODE_Y, lineColor);
 
             // Name und Level
-            centered(c, type.displayName, cx, NODE_Y + 62, GOLD_BRIGHT);
-            centered(c, "Lv " + level + "/" + LevelStatsMod.MAX_LEVEL, cx, NODE_Y + 73, level >= LevelStatsMod.MAX_LEVEL ? GREEN : TEXT);
+            centered(c, type.displayText(), cx, NODE_Y + 62, GOLD_BRIGHT);
+            centered(c, Text.translatable("levelstats.ui.level", level, LevelStatsMod.MAX_LEVEL), cx, NODE_Y + 73,
+                    level >= LevelStatsMod.MAX_LEVEL ? GREEN : TEXT);
 
             // Meilenstein-Kette (10 Knoten à 10 Level)
             int prevBottom = NODE_Y + 86;
@@ -172,20 +197,20 @@ public class SkillScreen extends Screen {
         }
 
         if (hovered < 0) {
-            centered(c, "Klicke ein Symbol, um 1 Level zu skillen - mit \"+10\" bis zu 10 Level auf einmal.",
-                    cx0, panelTop + 6, TEXT);
-            centered(c, "Kosten steigen mit jedem Level exponentiell.", cx0, panelTop + 17, DIM);
+            centered(c, Text.translatable("levelstats.ui.hint1"), cx0, panelTop + 6, TEXT);
+            centered(c, Text.translatable("levelstats.ui.hint2"), cx0, panelTop + 17, DIM);
         } else {
             StatType type = types[hovered];
             int level = stats.get(type);
-            centered(c, type.displayName + "  -  Level " + level + "/" + LevelStatsMod.MAX_LEVEL, cx0, panelTop + 5, GOLD_BRIGHT);
+            centered(c, Text.translatable("levelstats.ui.info_title", type.displayText(), level, LevelStatsMod.MAX_LEVEL),
+                    cx0, panelTop + 5, GOLD_BRIGHT);
             if (level >= LevelStatsMod.MAX_LEVEL) {
-                centered(c, "Jetzt: " + type.describe(level) + "   (MAXIMUM erreicht)", cx0, panelTop + 17, GREEN);
+                centered(c, Text.translatable("levelstats.ui.info_max", type.describe(level)), cx0, panelTop + 17, GREEN);
             } else {
                 int cost = StatType.costFor(level);
-                boolean ok = xpLevel() >= cost;
-                centered(c, "Jetzt: " + type.describe(level) + "   ->   Nächstes: " + type.describe(level + 1)
-                        + "   |   Kosten: " + cost + " XP-Level", cx0, panelTop + 17, ok ? TEXT : RED);
+                boolean ok = available() >= cost;
+                centered(c, Text.translatable("levelstats.ui.info_next", type.describe(level), type.describe(level + 1), cost),
+                        cx0, panelTop + 17, ok ? TEXT : RED);
             }
         }
     }

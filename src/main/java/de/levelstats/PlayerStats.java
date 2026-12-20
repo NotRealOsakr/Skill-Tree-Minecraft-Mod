@@ -4,62 +4,54 @@ import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
-/** Gespeicherte Stat-Level eines Spielers (bleibt nach Tod und Neustart erhalten). */
-public record PlayerStats(int health, int damage, int speed, int hunger, int dodge, int water, int fall) {
+/**
+ * Gespeicherte Daten eines Spielers (bleiben nach Tod und Neustart erhalten):
+ * Level pro Stat (nach Stat-ID) und freie Skillpunkte aus dem Zurücksetzen.
+ */
+public record PlayerStats(Map<String, Integer> levels, int points) {
 
-    public static final PlayerStats EMPTY = new PlayerStats(0, 0, 0, 0, 0, 0, 0);
+    public static final PlayerStats EMPTY = new PlayerStats(Map.of(), 0);
 
     public static final Codec<PlayerStats> CODEC = RecordCodecBuilder.create(i -> i.group(
-            Codec.INT.optionalFieldOf("health", 0).forGetter(PlayerStats::health),
-            Codec.INT.optionalFieldOf("damage", 0).forGetter(PlayerStats::damage),
-            Codec.INT.optionalFieldOf("speed", 0).forGetter(PlayerStats::speed),
-            Codec.INT.optionalFieldOf("hunger", 0).forGetter(PlayerStats::hunger),
-            Codec.INT.optionalFieldOf("dodge", 0).forGetter(PlayerStats::dodge),
-            Codec.INT.optionalFieldOf("water", 0).forGetter(PlayerStats::water),
-            Codec.INT.optionalFieldOf("fall", 0).forGetter(PlayerStats::fall)
+            Codec.unboundedMap(Codec.STRING, Codec.INT).optionalFieldOf("levels", Map.of()).forGetter(PlayerStats::levels),
+            Codec.INT.optionalFieldOf("points", 0).forGetter(PlayerStats::points)
     ).apply(i, PlayerStats::new));
 
     public int get(StatType type) {
-        return switch (type) {
-            case HEALTH -> health;
-            case DAMAGE -> damage;
-            case SPEED -> speed;
-            case HUNGER -> hunger;
-            case DODGE -> dodge;
-            case WATER -> water;
-            case FALL -> fall;
-        };
+        return levels.getOrDefault(type.id, 0);
     }
 
     public PlayerStats with(StatType type, int level) {
-        return switch (type) {
-            case HEALTH -> new PlayerStats(level, damage, speed, hunger, dodge, water, fall);
-            case DAMAGE -> new PlayerStats(health, level, speed, hunger, dodge, water, fall);
-            case SPEED -> new PlayerStats(health, damage, level, hunger, dodge, water, fall);
-            case HUNGER -> new PlayerStats(health, damage, speed, level, dodge, water, fall);
-            case DODGE -> new PlayerStats(health, damage, speed, hunger, level, water, fall);
-            case WATER -> new PlayerStats(health, damage, speed, hunger, dodge, level, fall);
-            case FALL -> new PlayerStats(health, damage, speed, hunger, dodge, water, level);
-        };
+        Map<String, Integer> copy = new HashMap<>(levels);
+        copy.put(type.id, level);
+        return new PlayerStats(Map.copyOf(copy), points);
     }
 
-    /** Level in der Reihenfolge von {@link StatType#values()} (für das Netzwerk-Paket). */
+    public PlayerStats withPoints(int newPoints) {
+        return new PlayerStats(levels, newPoints);
+    }
+
+    /** Level in der Reihenfolge von {@link StatType#values()}, danach die Skillpunkte (für das Netzwerk-Paket). */
     public List<Integer> toList() {
         List<Integer> list = new ArrayList<>();
         for (StatType type : StatType.values()) {
             list.add(get(type));
         }
+        list.add(points);
         return list;
     }
 
     public static PlayerStats fromList(List<Integer> list) {
-        PlayerStats stats = EMPTY;
         StatType[] types = StatType.values();
+        Map<String, Integer> map = new HashMap<>();
         for (int i = 0; i < types.length && i < list.size(); i++) {
-            stats = stats.with(types[i], list.get(i));
+            map.put(types[i].id, list.get(i));
         }
-        return stats;
+        int points = list.size() > types.length ? list.get(types.length) : 0;
+        return new PlayerStats(Map.copyOf(map), points);
     }
 }

@@ -20,12 +20,15 @@ import net.minecraft.registry.tag.DamageTypeTags;
 import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.command.ServerCommandSource;
 import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.world.ServerWorld;
 import net.minecraft.text.Text;
 import net.minecraft.util.Formatting;
 import net.minecraft.util.Identifier;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 public class LevelStatsMod implements ModInitializer {
@@ -33,6 +36,8 @@ public class LevelStatsMod implements ModInitializer {
     public static final String MOD_ID = "levelstats";
     /** Maximales Level pro Stat. */
     public static final int MAX_LEVEL = 100;
+    /** Spezieller Wert im Netzwerk-Paket: "alles zurücksetzen". */
+    public static final int RESET_ID = -1;
 
     public static final AttachmentType<PlayerStats> STATS = AttachmentRegistry.create(
             Identifier.of(MOD_ID, "stats"),
@@ -41,8 +46,10 @@ public class LevelStatsMod implements ModInitializer {
                     .copyOnDeath()
                     .initializer(() -> PlayerStats.EMPTY));
 
-    /** Letzter bekannter Hunger- und Sättigungswert pro Spieler: {foodLevel, saturation} (für den Hunger-Stat). */
+    /** Letzter Wert pro Spieler: {Hungerpunkte, Sättigung, Übertrag} (für den Sättigungs-Stat). */
     private static final Map<UUID, float[]> LAST_FOOD = new HashMap<>();
+    /** Spieler, deren Schaden gerade neu berechnet wird (verhindert Endlosschleifen). */
+    private static final Set<UUID> DAMAGE_GUARD = new HashSet<>();
 
     @Override
     public void onInitialize() {
@@ -51,6 +58,10 @@ public class LevelStatsMod implements ModInitializer {
         PayloadTypeRegistry.playS2C().register(StatsPayload.ID, StatsPayload.CODEC);
 
         ServerPlayNetworking.registerGlobalReceiver(UpgradePayload.ID, (payload, context) -> {
+            if (payload.stat() == RESET_ID) {
+                resetAll(context.player(), true);
+                return;
+            }
             StatType[] types = StatType.values();
             if (payload.stat() < 0 || payload.stat() >= types.length) return;
             int amount = Math.max(1, Math.min(MAX_LEVEL, payload.amount()));
@@ -63,42 +74,58 @@ public class LevelStatsMod implements ModInitializer {
             sendStats(handler.getPlayer());
         });
         ServerPlayerEvents.AFTER_RESPAWN.register((oldPlayer, newPlayer, alive) -> {
+            LAST_FOOD.remove(newPlayer.getUuid()); // Respawn zählt nicht als "gegessen"
             applyStats(newPlayer);
             newPlayer.setHealth(newPlayer.getMaxHealth());
             sendStats(newPlayer);
         });
 
-        // Ausweichen-Stat: gegnerische Angriffe und Explosionen können komplett verfehlen
+        // Ausweichen und Resistenz
         ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) -> {
             if (!(entity instanceof ServerPlayerEntity player)) return true;
+            if (DAMAGE_GUARD.contains(player.getUuid())) return true;
             if (source.isIn(DamageTypeTags.BYPASSES_INVULNERABILITY)) return true; // z. B. Void, /kill
 
+            PlayerStats stats = player.getAttachedOrCreate(STATS);
+
+            // Ausweichen: gegnerische Angriffe und Explosionen können komplett verfehlen
             boolean hostile = source.getAttacker() != null
                     || source.getSource() != null
                     || source.isIn(DamageTypeTags.IS_EXPLOSION);
-            if (!hostile) return true; // Fallschaden, Feuer, Hunger usw. bleiben bestehen
-
-            int level = player.getAttachedOrCreate(STATS).get(StatType.DODGE);
-            if (level <= 0) return true;
-
-            if (player.getRandom().nextDouble() < StatType.dodgeChance(level)) {
-                player.sendMessage(Text.literal("Ausgewichen!").formatted(Formatting.AQUA), true);
+            int dodge = stats.get(StatType.DODGE);
+            if (hostile && dodge > 0 && player.getRandom().nextDouble() < StatType.dodgeChance(dodge)) {
+                player.sendMessage(Text.translatable("levelstats.msg.dodged").formatted(Formatting.AQUA), true);
                 return false; // kein Schaden
+            }
+
+            // Resistenz: jeder Schaden wird anteilig verringert (Feuer, Explosion, Drache, ...)
+            int resistance = stats.get(StatType.RESISTANCE);
+            if (resistance > 0 && amount > 0) {
+                float reduced = amount * (1.0f - (float) StatType.resistanceReduction(resistance));
+                DAMAGE_GUARD.add(player.getUuid());
+                try {
+                    player.damage((ServerWorld) player.getEntityWorld(), source, reduced);
+                } finally {
+                    DAMAGE_GUARD.remove(player.getUuid());
+                }
+                return false; // der ursprüngliche (volle) Schaden wird ersetzt
             }
             return true;
         });
 
-        // Hunger-Stat: Hunger- und Sättigungsverlust pro Tick teilweise zurückgeben
+        // Sättigungs-Stat: Hunger- und Sättigungsgewinn durch Essen verstärken
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
-                reduceHunger(player);
+                boostFood(player);
             }
         });
-        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
-                LAST_FOOD.remove(handler.getPlayer().getUuid()));
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+            LAST_FOOD.remove(handler.getPlayer().getUuid());
+            DAMAGE_GUARD.remove(handler.getPlayer().getUuid());
+        });
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
-            // /levelup <health|damage|speed|hunger|dodge|water|fall> [anzahl]
+            // /levelup <health|damage|speed|saturation|dodge|water|fall|resistance> [anzahl]
             LiteralArgumentBuilder<ServerCommandSource> levelup = CommandManager.literal("levelup");
             for (StatType type : StatType.values()) {
                 levelup.then(CommandManager.literal(type.id)
@@ -108,8 +135,14 @@ public class LevelStatsMod implements ModInitializer {
             }
             dispatcher.register(levelup);
 
-            // /stats
-            dispatcher.register(CommandManager.literal("stats").executes(this::showStats));
+            // /stats und /stats reset
+            dispatcher.register(CommandManager.literal("stats")
+                    .executes(this::showStats)
+                    .then(CommandManager.literal("reset").executes(ctx -> {
+                        ServerPlayerEntity player = ctx.getSource().getPlayer();
+                        if (player == null) return 0;
+                        return resetAll(player, false) ? 1 : 0;
+                    })));
         });
     }
 
@@ -119,39 +152,71 @@ public class LevelStatsMod implements ModInitializer {
         return upgrade(player, type, amount, false) ? 1 : 0;
     }
 
-    /** Kauft bis zu {@code amount} Level eines Stats. Nachricht im Chat (Befehl) oder in der Action-Bar (Menü). */
+    /**
+     * Kauft bis zu {@code amount} Level eines Stats. Bezahlt wird zuerst mit freien Skillpunkten,
+     * der Rest mit XP-Leveln. Nachricht im Chat (Befehl) oder in der Action-Bar (Menü).
+     */
     public static boolean upgrade(ServerPlayerEntity player, StatType type, int amount, boolean overlay) {
         PlayerStats stats = player.getAttachedOrCreate(STATS);
         int level = stats.get(type);
+        int points = stats.points();
         int bought = 0;
-        int spent = 0;
+        int spentPoints = 0;
+        int spentXp = 0;
 
         while (bought < amount && level < MAX_LEVEL) {
             int cost = StatType.costFor(level);
-            if (player.experienceLevel < cost) break;
-            player.addExperienceLevels(-cost);
-            spent += cost;
+            int fromPoints = Math.min(points, cost);
+            int fromXp = cost - fromPoints;
+            if (player.experienceLevel < fromXp) break;
+            if (fromXp > 0) player.addExperienceLevels(-fromXp);
+            points -= fromPoints;
+            spentPoints += fromPoints;
+            spentXp += fromXp;
             level++;
             bought++;
         }
 
         if (bought == 0) {
-            String reason = level >= MAX_LEVEL
-                    ? type.displayName + " ist bereits auf dem Maximum (" + MAX_LEVEL + ")."
-                    : "Du brauchst mindestens " + StatType.costFor(level) + " XP-Level.";
-            player.sendMessage(Text.literal(reason).formatted(Formatting.RED), overlay);
+            Text reason = level >= MAX_LEVEL
+                    ? Text.translatable("levelstats.msg.max", type.displayText(), MAX_LEVEL)
+                    : Text.translatable("levelstats.msg.need", StatType.costFor(level));
+            player.sendMessage(reason.copy().formatted(Formatting.RED), overlay);
             return false;
         }
 
-        player.setAttached(STATS, stats.with(type, level));
+        player.setAttached(STATS, stats.with(type, level).withPoints(points));
         applyStats(player);
         if (type == StatType.HEALTH) {
             player.heal((float) (type.bonusPerLevel * bought));
         }
         sendStats(player);
 
-        player.sendMessage(Text.literal(type.displayName + " +" + bought + " → Level " + level + "/" + MAX_LEVEL
-                + "  (" + spent + " XP-Level ausgegeben)").formatted(Formatting.GREEN), overlay);
+        player.sendMessage(Text.translatable("levelstats.msg.bought", type.displayText(), bought, level, MAX_LEVEL,
+                spentXp, spentPoints).formatted(Formatting.GREEN), overlay);
+        return true;
+    }
+
+    /** Setzt alle Stats zurück. Die bezahlten Kosten kommen als Skillpunkte zurück (nicht als XP-Level). */
+    public static boolean resetAll(ServerPlayerEntity player, boolean overlay) {
+        PlayerStats stats = player.getAttachedOrCreate(STATS);
+        int refund = 0;
+        for (StatType type : StatType.values()) {
+            refund += StatType.totalCost(stats.get(type));
+        }
+        if (refund <= 0) {
+            player.sendMessage(Text.translatable("levelstats.msg.reset_none").formatted(Formatting.RED), overlay);
+            return false;
+        }
+
+        player.setAttached(STATS, new PlayerStats(Map.of(), stats.points() + refund));
+        applyStats(player);
+        if (player.getHealth() > player.getMaxHealth()) {
+            player.setHealth(player.getMaxHealth());
+        }
+        sendStats(player);
+
+        player.sendMessage(Text.translatable("levelstats.msg.reset_done", refund).formatted(Formatting.GREEN), overlay);
         return true;
     }
 
@@ -167,56 +232,66 @@ public class LevelStatsMod implements ModInitializer {
         if (player == null) return 0;
 
         PlayerStats stats = player.getAttachedOrCreate(STATS);
-        player.sendMessage(Text.literal("=== Deine Stats ===").formatted(Formatting.GOLD), false);
+        player.sendMessage(Text.translatable("levelstats.msg.stats_header").formatted(Formatting.GOLD), false);
         for (StatType type : StatType.values()) {
             int level = stats.get(type);
-            String next = level >= MAX_LEVEL ? "MAX" : "nächstes Level: " + StatType.costFor(level) + " XP-Level";
-            player.sendMessage(Text.literal(type.displayName + ": " + level + "/" + MAX_LEVEL + "  [" + type.describe(level) + "]  (" + next + ")")
-                    .formatted(Formatting.YELLOW), false);
+            Text next = level >= MAX_LEVEL
+                    ? Text.translatable("levelstats.msg.max_short")
+                    : Text.translatable("levelstats.msg.next_cost", StatType.costFor(level));
+            player.sendMessage(Text.translatable("levelstats.msg.stats_line", type.displayText(), level, MAX_LEVEL,
+                    type.describe(level), next).formatted(Formatting.YELLOW), false);
         }
-        player.sendMessage(Text.literal("Skill-Menü: Taste F10  |  oder /levelup <health|damage|speed|hunger|dodge|water|fall> [anzahl]")
-                .formatted(Formatting.GRAY), false);
+        player.sendMessage(Text.translatable("levelstats.msg.points_line", stats.points()).formatted(Formatting.GREEN), false);
+        player.sendMessage(Text.translatable("levelstats.msg.hint").formatted(Formatting.GRAY), false);
         return 1;
     }
 
     /**
-     * Verringert den Hunger: Verlorene Hungerpunkte werden mit der Bonus-Wahrscheinlichkeit zurückgegeben,
-     * verlorene Sättigung zum Bonus-Anteil. Im Schnitt sinkt der Verbrauch also um den Bonus.
+     * Sättigungs-Stat: Wenn Hungerpunkte oder Sättigung steigen (also beim Essen), wird der Gewinn
+     * um den Bonus erhöht. Bruchteile von Hungerpunkten werden gesammelt und später ausgezahlt.
      */
-    private static void reduceHunger(ServerPlayerEntity player) {
-        int level = player.getAttachedOrCreate(STATS).get(StatType.HUNGER);
+    private static void boostFood(ServerPlayerEntity player) {
+        int level = player.getAttachedOrCreate(STATS).get(StatType.SATURATION);
         HungerManager hunger = player.getHungerManager();
         int food = hunger.getFoodLevel();
         float sat = hunger.getSaturationLevel();
         float[] last = LAST_FOOD.get(player.getUuid());
+        float carry = 0f;
 
-        if (level > 0 && last != null) {
-            double reduction = StatType.hungerReduction(level);
-            int newFood = food;
-            float newSat = sat;
+        if (last != null) {
+            carry = last[2];
+            if (level > 0) {
+                double bonus = StatType.saturationBonus(level);
+                int gainedFood = food - (int) last[0];
+                float gainedSat = sat - last[1];
+                int newFood = food;
+                float newSat = sat;
 
-            int lostFood = (int) last[0] - food;
-            for (int i = 0; i < lostFood; i++) {
-                if (player.getRandom().nextDouble() < reduction) newFood++;
+                if (gainedFood > 0) {
+                    carry += (float) (gainedFood * bonus);
+                    int extra = (int) carry;
+                    carry -= extra;
+                    newFood = Math.min(20, food + extra);
+                }
+                if (gainedSat > 0) {
+                    newSat += (float) (gainedSat * bonus);
+                }
+                newSat = Math.min(newSat, newFood);
+
+                if (newFood != food) hunger.setFoodLevel(newFood);
+                if (newSat != sat) hunger.setSaturationLevel(newSat);
+                food = newFood;
+                sat = newSat;
             }
-            if (sat < last[1]) {
-                newSat += (float) ((last[1] - sat) * reduction);
-            }
-            newSat = Math.min(newSat, newFood);
-
-            if (newFood != food) hunger.setFoodLevel(newFood);
-            if (newSat != sat) hunger.setSaturationLevel(newSat);
-            food = newFood;
-            sat = newSat;
         }
-        LAST_FOOD.put(player.getUuid(), new float[]{food, sat});
+        LAST_FOOD.put(player.getUuid(), new float[]{food, sat, carry});
     }
 
     /** Setzt die Attribut-Modifier anhand der gespeicherten Level. */
     public static void applyStats(ServerPlayerEntity player) {
         PlayerStats stats = player.getAttachedOrCreate(STATS);
         for (StatType type : StatType.values()) {
-            if (type.attribute == null) continue; // z. B. Hunger
+            if (type.attribute == null) continue; // Sättigung, Ausweichen, Resistenz
             EntityAttributeInstance instance = player.getAttributeInstance(type.attribute);
             if (instance == null) continue;
 

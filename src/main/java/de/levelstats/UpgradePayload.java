@@ -6,8 +6,11 @@ import net.minecraft.network.codec.PacketCodecs;
 import net.minecraft.network.packet.CustomPayload;
 import net.minecraft.util.Identifier;
 
-/** Client -> Server: "Skille Stat Nr. X um Y Level". */
+/** Client -> Server: "Skille Stat Nr. X um Y Level". Mit stat = RESET werden alle Skills zurückgesetzt. */
 public record UpgradePayload(int stat, int amount) implements CustomPayload {
+
+    /** Spezialwert für "alle Skills zurücksetzen". */
+    public static final int RESET = -1;
 
     public static final Id<UpgradePayload> ID = new Id<>(Identifier.of(LevelStatsMod.MOD_ID, "upgrade"));
 

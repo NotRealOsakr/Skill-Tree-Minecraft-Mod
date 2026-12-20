@@ -8,7 +8,7 @@ import net.minecraft.util.Identifier;
 
 import java.util.List;
 
-/** Server -> Client: aktuelle Stat-Level des Spielers (in der Reihenfolge von StatType). */
+/** Server -> Client: Stat-Level in der Reihenfolge von StatType, danach die freien Skillpunkte. */
 public record StatsPayload(List<Integer> levels) implements CustomPayload {
 
     public static final Id<StatsPayload> ID = new Id<>(Identifier.of(LevelStatsMod.MOD_ID, "stats"));

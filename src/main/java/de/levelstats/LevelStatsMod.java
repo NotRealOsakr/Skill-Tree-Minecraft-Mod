@@ -24,6 +24,7 @@ import net.minecraft.server.world.ServerWorld;
 import net.minecraft.text.Text;
 import net.minecraft.util.Formatting;
 import net.minecraft.util.Identifier;
+import net.minecraft.util.math.Vec3d;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -34,10 +35,13 @@ import java.util.UUID;
 public class LevelStatsMod implements ModInitializer {
 
     public static final String MOD_ID = "levelstats";
-    /** Maximales Level pro Stat. */
+    /** Obergrenze für die Anzahl im Befehl /levelup (jeder Skill hat sein eigenes Maximallevel). */
     public static final int MAX_LEVEL = 100;
-    /** Spezieller Wert im Netzwerk-Paket: "alles zurücksetzen". */
+    /** Spezielle Werte im Netzwerk-Paket statt einer Skill-Nummer. */
     public static final int RESET_ID = -1;
+    public static final int BOOST_ID = -2;
+    /** Abklingzeit des Boosts in Millisekunden. */
+    public static final long BOOST_COOLDOWN_MS = 2000;
 
     public static final AttachmentType<PlayerStats> STATS = AttachmentRegistry.create(
             Identifier.of(MOD_ID, "stats"),
@@ -50,16 +54,22 @@ public class LevelStatsMod implements ModInitializer {
     private static final Map<UUID, float[]> LAST_FOOD = new HashMap<>();
     /** Spieler, deren Schaden gerade neu berechnet wird (verhindert Endlosschleifen). */
     private static final Set<UUID> DAMAGE_GUARD = new HashSet<>();
+    /** Zeitpunkt des letzten Boosts pro Spieler. */
+    private static final Map<UUID, Long> LAST_BOOST = new HashMap<>();
 
     @Override
     public void onInitialize() {
-        // Netzwerk: Skill-Menü (Client) <-> Server
+        // Netzwerk: Skill-Menü und Tasten (Client) <-> Server
         PayloadTypeRegistry.playC2S().register(UpgradePayload.ID, UpgradePayload.CODEC);
         PayloadTypeRegistry.playS2C().register(StatsPayload.ID, StatsPayload.CODEC);
 
         ServerPlayNetworking.registerGlobalReceiver(UpgradePayload.ID, (payload, context) -> {
             if (payload.stat() == RESET_ID) {
                 resetAll(context.player(), true);
+                return;
+            }
+            if (payload.stat() == BOOST_ID) {
+                tryBoost(context.player());
                 return;
             }
             StatType[] types = StatType.values();
@@ -80,13 +90,19 @@ public class LevelStatsMod implements ModInitializer {
             sendStats(newPlayer);
         });
 
-        // Ausweichen und Resistenz
+        // Feuerresistenz, Ausweichen und Resistenz
         ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) -> {
             if (!(entity instanceof ServerPlayerEntity player)) return true;
             if (DAMAGE_GUARD.contains(player.getUuid())) return true;
             if (source.isIn(DamageTypeTags.BYPASSES_INVULNERABILITY)) return true; // z. B. Void, /kill
 
             PlayerStats stats = player.getAttachedOrCreate(STATS);
+
+            // Feuerresistenz: Feuer, Lava und heiße Böden richten keinen Schaden an
+            if (stats.get(StatType.FIRE) > 0 && source.isIn(DamageTypeTags.IS_FIRE)) {
+                player.extinguish();
+                return false;
+            }
 
             // Ausweichen: gegnerische Angriffe und Explosionen können komplett verfehlen
             boolean hostile = source.getAttacker() != null
@@ -113,19 +129,24 @@ public class LevelStatsMod implements ModInitializer {
             return true;
         });
 
-        // Sättigungs-Stat: Hunger- und Sättigungsgewinn durch Essen verstärken
+        // Pro Tick: Sättigungs-Stat und Feuerresistenz (Flammen löschen)
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
                 boostFood(player);
+                if (player.isOnFire() && player.getAttachedOrCreate(STATS).get(StatType.FIRE) > 0) {
+                    player.extinguish();
+                }
             }
         });
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
-            LAST_FOOD.remove(handler.getPlayer().getUuid());
-            DAMAGE_GUARD.remove(handler.getPlayer().getUuid());
+            UUID id = handler.getPlayer().getUuid();
+            LAST_FOOD.remove(id);
+            DAMAGE_GUARD.remove(id);
+            LAST_BOOST.remove(id);
         });
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
-            // /levelup <health|damage|speed|saturation|dodge|water|fall|resistance> [anzahl]
+            // /levelup <skill> [anzahl]
             LiteralArgumentBuilder<ServerCommandSource> levelup = CommandManager.literal("levelup");
             for (StatType type : StatType.values()) {
                 levelup.then(CommandManager.literal(type.id)
@@ -153,7 +174,7 @@ public class LevelStatsMod implements ModInitializer {
     }
 
     /**
-     * Kauft bis zu {@code amount} Level eines Stats. Bezahlt wird zuerst mit freien Skillpunkten,
+     * Kauft bis zu {@code amount} Level eines Skills. Bezahlt wird zuerst mit freien Skillpunkten,
      * der Rest mit XP-Leveln. Nachricht im Chat (Befehl) oder in der Action-Bar (Menü).
      */
     public static boolean upgrade(ServerPlayerEntity player, StatType type, int amount, boolean overlay) {
@@ -164,8 +185,8 @@ public class LevelStatsMod implements ModInitializer {
         int spentPoints = 0;
         int spentXp = 0;
 
-        while (bought < amount && level < MAX_LEVEL) {
-            int cost = StatType.costFor(level);
+        while (bought < amount && level < type.maxLevel) {
+            int cost = type.costFor(level);
             int fromPoints = Math.min(points, cost);
             int fromXp = cost - fromPoints;
             if (player.experienceLevel < fromXp) break;
@@ -178,9 +199,9 @@ public class LevelStatsMod implements ModInitializer {
         }
 
         if (bought == 0) {
-            Text reason = level >= MAX_LEVEL
-                    ? Text.translatable("levelstats.msg.max", type.displayText(), MAX_LEVEL)
-                    : Text.translatable("levelstats.msg.need", StatType.costFor(level));
+            Text reason = level >= type.maxLevel
+                    ? Text.translatable("levelstats.msg.max", type.displayText(), type.maxLevel)
+                    : Text.translatable("levelstats.msg.need", type.costFor(level));
             player.sendMessage(reason.copy().formatted(Formatting.RED), overlay);
             return false;
         }
@@ -192,17 +213,17 @@ public class LevelStatsMod implements ModInitializer {
         }
         sendStats(player);
 
-        player.sendMessage(Text.translatable("levelstats.msg.bought", type.displayText(), bought, level, MAX_LEVEL,
+        player.sendMessage(Text.translatable("levelstats.msg.bought", type.displayText(), bought, level, type.maxLevel,
                 spentXp, spentPoints).formatted(Formatting.GREEN), overlay);
         return true;
     }
 
-    /** Setzt alle Stats zurück. Die bezahlten Kosten kommen als Skillpunkte zurück (nicht als XP-Level). */
+    /** Setzt alle Skills zurück. Die bezahlten Kosten kommen als Skillpunkte zurück (nicht als XP-Level). */
     public static boolean resetAll(ServerPlayerEntity player, boolean overlay) {
         PlayerStats stats = player.getAttachedOrCreate(STATS);
         int refund = 0;
         for (StatType type : StatType.values()) {
-            refund += StatType.totalCost(stats.get(type));
+            refund += type.totalCost(stats.get(type));
         }
         if (refund <= 0) {
             player.sendMessage(Text.translatable("levelstats.msg.reset_none").formatted(Formatting.RED), overlay);
@@ -220,6 +241,29 @@ public class LevelStatsMod implements ModInitializer {
         return true;
     }
 
+    /** Boost (Super-Sprung): nur am Boden, mit Abklingzeit. Die Höhe hängt vom Boost-Level ab. */
+    public static void tryBoost(ServerPlayerEntity player) {
+        int level = player.getAttachedOrCreate(STATS).get(StatType.BOOST);
+        if (level <= 0) {
+            player.sendMessage(Text.translatable("levelstats.msg.boost_locked").formatted(Formatting.RED), true);
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        Long last = LAST_BOOST.get(player.getUuid());
+        if (last != null && now - last < BOOST_COOLDOWN_MS) return;
+
+        if (!player.isOnGround()) {
+            player.sendMessage(Text.translatable("levelstats.msg.boost_ground").formatted(Formatting.RED), true);
+            return;
+        }
+
+        LAST_BOOST.put(player.getUuid(), now);
+        Vec3d velocity = player.getVelocity();
+        player.setVelocity(velocity.x, StatType.boostVelocity(level), velocity.z);
+        player.velocityModified = true; // sorgt dafür, dass der Client die neue Geschwindigkeit bekommt
+    }
+
     /** Schickt die aktuellen Level an das Skill-Menü des Spielers (nur wenn die Mod auch dort installiert ist). */
     public static void sendStats(ServerPlayerEntity player) {
         if (!ServerPlayNetworking.canSend(player, StatsPayload.ID)) return;
@@ -235,10 +279,10 @@ public class LevelStatsMod implements ModInitializer {
         player.sendMessage(Text.translatable("levelstats.msg.stats_header").formatted(Formatting.GOLD), false);
         for (StatType type : StatType.values()) {
             int level = stats.get(type);
-            Text next = level >= MAX_LEVEL
+            Text next = level >= type.maxLevel
                     ? Text.translatable("levelstats.msg.max_short")
-                    : Text.translatable("levelstats.msg.next_cost", StatType.costFor(level));
-            player.sendMessage(Text.translatable("levelstats.msg.stats_line", type.displayText(), level, MAX_LEVEL,
+                    : Text.translatable("levelstats.msg.next_cost", type.costFor(level));
+            player.sendMessage(Text.translatable("levelstats.msg.stats_line", type.displayText(), level, type.maxLevel,
                     type.describe(level), next).formatted(Formatting.YELLOW), false);
         }
         player.sendMessage(Text.translatable("levelstats.msg.points_line", stats.points()).formatted(Formatting.GREEN), false);
@@ -291,7 +335,7 @@ public class LevelStatsMod implements ModInitializer {
     public static void applyStats(ServerPlayerEntity player) {
         PlayerStats stats = player.getAttachedOrCreate(STATS);
         for (StatType type : StatType.values()) {
-            if (type.attribute == null) continue; // Sättigung, Ausweichen, Resistenz
+            if (type.attribute == null) continue; // Skills ohne Attribut
             EntityAttributeInstance instance = player.getAttributeInstance(type.attribute);
             if (instance == null) continue;
 

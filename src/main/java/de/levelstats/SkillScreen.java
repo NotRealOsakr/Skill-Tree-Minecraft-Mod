@@ -1,43 +1,91 @@
 package de.levelstats;
 
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.minecraft.client.gl.RenderPipelines;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
-import net.minecraft.client.gui.tooltip.Tooltip;
+import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
-import net.minecraft.text.MutableText;
+import net.minecraft.text.OrderedText;
 import net.minecraft.text.Text;
-import net.minecraft.util.Formatting;
+import net.minecraft.util.Identifier;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 
 /**
- * Skill-Baum im Stil des Minecraft-Advancement-Menüs: Links die Wurzel "Skilltree", von dort gehen
- * die Äste nach rechts. Es gibt nur Symbole, Beschreibung und Namen erscheinen erst beim Drüberfahren.
+ * Skilltree im Look des Minecraft-Advancement-Menüs: gleiches Fenster, gleicher Steinhintergrund, gleiche Rahmen,
+ * gleiche weiße Linien und gleiche Beschreibungsbox beim Drüberfahren. Mit dem Mausrad scrollst du nach oben und unten.
  */
 public class SkillScreen extends Screen {
 
-    private static final int GOLD = 0xFFC8A951;
-    private static final int GOLD_BRIGHT = 0xFFFFE9A0;
-    private static final int DIM = 0xFF4A4332;
-    private static final int PANEL = 0xFF14110B;
-    private static final int GREEN = 0xFF9ACD6A;
+    // Texturen des Advancement-Menüs (kommen direkt aus Minecraft)
+    private static final Identifier WINDOW = Identifier.of("minecraft", "textures/gui/advancements/window.png");
+    private static final Identifier BACKGROUND = Identifier.of("minecraft", "textures/gui/advancements/backgrounds/stone.png");
+    private static final Identifier TITLE_BOX = Identifier.of("minecraft", "advancements/title_box");
+    private static final Identifier BOX_OBTAINED = Identifier.of("minecraft", "advancements/box_obtained");
+    private static final Identifier BOX_UNOBTAINED = Identifier.of("minecraft", "advancements/box_unobtained");
 
-    /** Ein anklickbarer Knoten. target = -1 bedeutet: Hauptsymbol (+1 Level), sonst: kaufe bis zu diesem Level. */
-    private record Node(SkillButton button, StatType type, int target) {}
+    // Maße wie im Original
+    private static final int WINDOW_W = 252;
+    private static final int WINDOW_H = 140;
+    private static final int PAGE_X = 9;
+    private static final int PAGE_Y = 18;
+    private static final int PAGE_W = 234;
+    private static final int PAGE_H = 113;
+    private static final int COL_W = 28;
+    private static final int ROW_H = 27;
+
+    private static final int DESCRIPTION_GRAY = 0xFFAAAAAA;
+
+    private enum Frame {
+        TASK("task"), GOAL("goal"), CHALLENGE("challenge");
+
+        private final String id;
+
+        Frame(String id) {
+            this.id = id;
+        }
+
+        Identifier sprite(boolean obtained) {
+            return Identifier.of("minecraft", "advancements/" + id + "_frame_" + (obtained ? "obtained" : "unobtained"));
+        }
+    }
+
+    /** Ein Knoten im Baum. target = -2: Wurzel, -1: Hauptknoten (+1 Level), sonst: bis zu diesem Level skillen. */
+    private static final class Node {
+        final StatType type;
+        final int target;
+        final int x;
+        final int y;
+        final Node parent;
+        final Frame frame;
+        final Item icon;
+        HitButton button;
+
+        Node(StatType type, int target, int x, int y, Node parent, Frame frame, Item icon) {
+            this.type = type;
+            this.target = target;
+            this.x = x;
+            this.y = y;
+            this.parent = parent;
+            this.frame = frame;
+            this.icon = icon;
+        }
+    }
+
+    private record Line(OrderedText text, int color) {}
 
     private final List<Node> nodes = new ArrayList<>();
+    private ButtonWidget resetButton;
     /** Bis zu diesem Zeitpunkt (ms) gilt der nächste Klick auf "Zurücksetzen" als Bestätigung. */
     private long confirmUntil = 0;
-    private int tooltipSig = Integer.MIN_VALUE;
 
-    // Layout (wird in init() berechnet)
-    private int rowH, startY, rootX, rootY, trunkX, mainX, mainSize, firstX, spacing;
+    private int originX = 10;
+    private int originY = 0;
+    private boolean positioned = false;
 
     public SkillScreen() {
         super(Text.translatable("levelstats.ui.title"));
@@ -58,14 +106,22 @@ public class SkillScreen extends Screen {
         };
     }
 
-    /** Anzahl der kleinen Meilenstein-Knoten rechts vom Hauptsymbol (bei Max-Level 1 gibt es keine). */
+    /** Anzahl der Meilenstein-Knoten rechts vom Hauptknoten (bei Max-Level 1 gibt es keine). */
     private static int milestoneCount(StatType type) {
-        return type.maxLevel > 1 ? Math.min(10, type.maxLevel) : 0;
+        return type.maxLevel > 1 ? Math.min(5, type.maxLevel) : 0;
     }
 
     private static int milestoneTarget(StatType type, int k) {
         int m = milestoneCount(type);
         return (int) Math.round(type.maxLevel * k / (double) m);
+    }
+
+    private int windowX() {
+        return (width - WINDOW_W) / 2;
+    }
+
+    private int windowY() {
+        return (height - WINDOW_H) / 2;
     }
 
     private int xpLevel() {
@@ -77,73 +133,67 @@ public class SkillScreen extends Screen {
         return xpLevel() + LevelStatsClient.stats.points();
     }
 
-    private boolean canBuy(StatType type) {
-        int level = LevelStatsClient.stats.get(type);
-        return level < type.maxLevel && available() >= type.costFor(level);
-    }
-
     private void send(int stat, int amount) {
         ClientPlayNetworking.send(new UpgradePayload(stat, amount));
     }
 
-    private int rowCenter(int i) {
-        return startY + i * rowH + rowH / 2;
+    private boolean obtained(Node node) {
+        if (node.type == null) return true;
+        int level = LevelStatsClient.stats.get(node.type);
+        return node.target < 0 ? level >= 1 : level >= node.target;
+    }
+
+    private void onNodeClick(Node node) {
+        if (node.type == null) return;
+        if (node.target < 0) {
+            send(node.type.ordinal(), 1);
+        } else {
+            int amount = node.target - LevelStatsClient.stats.get(node.type);
+            if (amount > 0) send(node.type.ordinal(), amount);
+        }
     }
 
     @Override
     protected void init() {
         nodes.clear();
-        tooltipSig = Integer.MIN_VALUE;
 
         StatType[] types = StatType.values();
         int n = types.length;
-        int top = 34;
-        int bottom = height - 46;
-        rowH = Math.max(18, Math.min(28, (bottom - top) / n));
-        startY = top + ((bottom - top) - rowH * n) / 2;
-        mainSize = Math.min(24, rowH - 2);
-        rootX = 38;
-        rootY = startY + rowH * n / 2;
-        trunkX = 70;
-        mainX = 98;
-        firstX = mainX + mainSize / 2 + 14;
-        spacing = Math.max(14, Math.min(28, (width - 40 - firstX) / 10));
+
+        // Wurzel ganz links in der Mitte, von dort gehen die Äste nach rechts
+        Node root = new Node(null, -2, 0, (int) ((n - 1) * ROW_H / 2.0), null, Frame.TASK, Items.NETHER_STAR);
+        nodes.add(root);
 
         for (int i = 0; i < n; i++) {
             StatType type = types[i];
-            int cy = rowCenter(i);
+            int y = i * ROW_H;
+            Node main = new Node(type, -1, COL_W, y, root,
+                    type == StatType.FIRE ? Frame.CHALLENGE : Frame.TASK, iconFor(type));
+            nodes.add(main);
 
-            // Hauptsymbol: Klick = +1 Level
-            SkillButton main = new SkillButton(mainX - mainSize / 2, cy - mainSize / 2, mainSize, mainSize,
-                    null, new ItemStack(iconFor(type)),
-                    () -> canBuy(type), () -> false,
-                    b -> send(type.ordinal(), 1));
-            register(main, type, -1);
-
-            // Kleine Knoten: Klick = so weit skillen, wie es bis zu diesem Level geht
+            Node previous = main;
             int m = milestoneCount(type);
             for (int k = 1; k <= m; k++) {
-                int target = milestoneTarget(type, k);
-                int nx = firstX + (k - 1) * spacing;
-                SkillButton node = new SkillButton(nx - 5, cy - 5, 10, 10, null, null,
-                        () -> LevelStatsClient.stats.get(type) < target && canBuy(type),
-                        () -> LevelStatsClient.stats.get(type) >= target,
-                        b -> {
-                            int amount = target - LevelStatsClient.stats.get(type);
-                            if (amount > 0) send(type.ordinal(), amount);
-                        });
-                register(node, type, target);
+                Node node = new Node(type, milestoneTarget(type, k), COL_W * (1 + k), y, previous,
+                        k == m ? Frame.GOAL : Frame.TASK, iconFor(type));
+                nodes.add(node);
+                previous = node;
             }
         }
 
-        addDrawableChild(new SkillButton(width / 2 - 40, height - 22, 80, 16,
-                () -> Text.translatable("levelstats.ui.close"), null, () -> true, () -> false, b -> close()));
+        // Unsichtbare Klickflächen über den Knoten
+        for (Node node : nodes) {
+            if (node.type == null) continue;
+            node.button = addDrawableChild(new HitButton(0, 0, 26, 26, b -> onNodeClick(node)));
+        }
 
-        addDrawableChild(new SkillButton(width / 2 + 50, height - 22, 130, 16,
-                () -> System.currentTimeMillis() < confirmUntil
-                        ? Text.translatable("levelstats.ui.reset_confirm")
-                        : Text.translatable("levelstats.ui.reset"),
-                null, () -> true, () -> false, b -> {
+        if (!positioned) {
+            originY = PAGE_H / 2 - (root.y + 13); // Wurzel in die Mitte des Fensters
+            positioned = true;
+        }
+        clampOrigin();
+
+        resetButton = addDrawableChild(ButtonWidget.builder(Text.translatable("levelstats.ui.reset"), b -> {
                     long now = System.currentTimeMillis();
                     if (now < confirmUntil) {
                         confirmUntil = 0;
@@ -151,49 +201,24 @@ public class SkillScreen extends Screen {
                     } else {
                         confirmUntil = now + 4000;
                     }
-                }));
+                })
+                .dimensions(windowX() + WINDOW_W - 130, windowY() + WINDOW_H + 4, 130, 20)
+                .build());
     }
 
-    private void register(SkillButton button, StatType type, int target) {
-        button.setTooltipDelay(Duration.ZERO); // Beschreibung sofort beim Drüberfahren
-        addDrawableChild(button);
-        nodes.add(new Node(button, type, target));
+    private void clampOrigin() {
+        int n = StatType.values().length;
+        int contentHeight = (n - 1) * ROW_H + 26;
+        int min = PAGE_H - contentHeight - 6;
+        int max = 6;
+        originY = Math.max(min, Math.min(max, originY));
     }
 
-    private static void line(MutableText base, Text next) {
-        base.append(Text.literal("\n")).append(next);
-    }
-
-    /** Beschreibung, die beim Drüberfahren erscheint: Name, Erklärung, Level, Effekt, Ziel und Kosten. */
-    private Text buildTooltip(StatType type, int target) {
-        int level = LevelStatsClient.stats.get(type);
-        MutableText t = type.displayText().copy().formatted(Formatting.GOLD);
-        line(t, Text.translatable("levelstats.info." + type.id).formatted(Formatting.GRAY));
-        line(t, Text.translatable("levelstats.ui.level_long", level, type.maxLevel).formatted(Formatting.WHITE));
-        line(t, Text.translatable("levelstats.ui.now", type.describe(level)).formatted(Formatting.YELLOW));
-
-        if (level >= type.maxLevel) {
-            line(t, Text.translatable("levelstats.ui.maxed").formatted(Formatting.GREEN));
-        } else {
-            int goal = target < 0 ? level + 1 : Math.max(level + 1, target);
-            goal = Math.min(goal, type.maxLevel);
-            int cost = type.costBetween(level, goal);
-            boolean ok = available() >= cost;
-            line(t, Text.translatable("levelstats.ui.goal", goal, type.describe(goal)).formatted(Formatting.AQUA));
-            line(t, Text.translatable("levelstats.ui.cost", cost).formatted(ok ? Formatting.GREEN : Formatting.RED));
-        }
-        return t;
-    }
-
-    /** Baut die Beschreibungen neu, sobald sich Level, Skillpunkte oder XP-Level ändern. */
-    private void refreshTooltips() {
-        PlayerStats stats = LevelStatsClient.stats;
-        int sig = Objects.hash(stats.levels(), stats.points(), xpLevel());
-        if (sig == tooltipSig) return;
-        tooltipSig = sig;
-        for (Node node : nodes) {
-            node.button().setTooltip(Tooltip.of(buildTooltip(node.type(), node.target())));
-        }
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
+        originY += (int) Math.round(verticalAmount * 20);
+        clampOrigin();
+        return true;
     }
 
     @Override
@@ -201,74 +226,172 @@ public class SkillScreen extends Screen {
         return false;
     }
 
-    @Override
-    public void render(DrawContext context, int mouseX, int mouseY, float delta) {
-        refreshTooltips();
-        super.render(context, mouseX, mouseY, delta);
+    /** Setzt die unsichtbaren Klickflächen auf die aktuelle Position der Knoten. */
+    private void layoutButtons(int px, int py) {
+        for (Node node : nodes) {
+            if (node.button == null) continue;
+            int ax = px + originX + node.x;
+            int ay = py + originY + node.y;
+            node.button.setX(ax + 3);
+            node.button.setY(ay);
+            node.button.visible = ax + 29 > px && ax + 3 < px + PAGE_W && ay + 26 > py && ay < py + PAGE_H;
+        }
     }
 
-    /** Hintergrund, Rahmen, Linien und die Wurzel werden hinter den Knöpfen gezeichnet. */
     @Override
-    public void renderBackground(DrawContext c, int mouseX, int mouseY, float delta) {
-        c.fill(0, 0, width, height, 0xF00B0906);
-        if (rowH == 0) return; // init() lief noch nicht
+    public void render(DrawContext c, int mouseX, int mouseY, float delta) {
+        super.render(c, mouseX, mouseY, delta); // normaler Menü-Hintergrund + Zurücksetzen-Knopf
 
-        StatType[] types = StatType.values();
-        PlayerStats stats = LevelStatsClient.stats;
-        int n = types.length;
+        int wx = windowX();
+        int wy = windowY();
+        int px = wx + PAGE_X;
+        int py = wy + PAGE_Y;
+        layoutButtons(px, py);
 
-        // Rahmen
-        hLine(c, 10, width - 10, 28, DIM);
-        hLine(c, 10, width - 10, height - 42, DIM);
-        vLine(c, 10, 28, height - 42, DIM);
-        vLine(c, width - 10, 28, height - 42, DIM);
+        resetButton.setMessage(System.currentTimeMillis() < confirmUntil
+                ? Text.translatable("levelstats.ui.reset_confirm")
+                : Text.translatable("levelstats.ui.reset"));
 
-        // XP-Level und Skillpunkte
-        Text xp = Text.translatable("levelstats.ui.xp", xpLevel());
-        c.drawTextWithShadow(textRenderer, xp, width - 14 - textRenderer.getWidth(xp), 7, GREEN);
-        Text points = Text.translatable("levelstats.ui.points", stats.points());
-        c.drawTextWithShadow(textRenderer, points, width - 14 - textRenderer.getWidth(points), 17, GOLD_BRIGHT);
+        // Baum innerhalb des Fensters
+        c.enableScissor(px, py, px + PAGE_W, py + PAGE_H);
 
-        // Wurzel ganz links in der Mitte
-        c.fill(rootX - 14, rootY - 14, rootX + 14, rootY + 14, GOLD);
-        c.fill(rootX - 13, rootY - 13, rootX + 13, rootY + 13, PANEL);
-        c.drawItem(new ItemStack(Items.NETHER_STAR), rootX - 8, rootY - 8);
-        centered(c, Text.translatable("levelstats.ui.root"), rootX, rootY + 18, GOLD_BRIGHT);
-
-        // Stamm und Äste
-        hLine(c, rootX + 14, trunkX, rootY, GOLD);
-        vLine(c, trunkX, rowCenter(0), rowCenter(n - 1), GOLD);
-
-        for (int i = 0; i < n; i++) {
-            StatType type = types[i];
-            int level = stats.get(type);
-            int cy = rowCenter(i);
-
-            hLine(c, trunkX, mainX - mainSize / 2, cy, level > 0 ? GOLD : DIM);
-
-            int prevX = mainX + mainSize / 2;
-            int m = milestoneCount(type);
-            for (int k = 1; k <= m; k++) {
-                int nx = firstX + (k - 1) * spacing;
-                int needed = k == 1 ? 1 : milestoneTarget(type, k - 1);
-                hLine(c, prevX, nx - 5, cy, level >= needed ? GOLD : DIM);
-                prevX = nx + 5;
+        int tileX = originX % 16;
+        int tileY = originY % 16;
+        for (int m = -1; m <= 15; m++) {
+            for (int n = -1; n <= 8; n++) {
+                c.drawTexture(RenderPipelines.GUI_TEXTURED, BACKGROUND,
+                        px + tileX + 16 * m, py + tileY + 16 * n, 0.0f, 0.0f, 16, 16, 16, 16);
             }
         }
 
-        // Kurzer Hinweis unten
-        centered(c, Text.translatable("levelstats.ui.hint"), width / 2, height - 36, DIM);
+        drawLines(c, px, py, true);
+        drawLines(c, px, py, false);
+
+        Node hovered = null;
+        boolean mouseInPage = mouseX >= px && mouseX < px + PAGE_W && mouseY >= py && mouseY < py + PAGE_H;
+        for (Node node : nodes) {
+            int ax = px + originX + node.x;
+            int ay = py + originY + node.y;
+            c.drawGuiTexture(RenderPipelines.GUI_TEXTURED, node.frame.sprite(obtained(node)), ax + 3, ay, 26, 26);
+            c.drawItem(new ItemStack(node.icon), ax + 8, ay + 5);
+            if (mouseInPage && mouseX >= ax + 3 && mouseX < ax + 29 && mouseY >= ay && mouseY < ay + 26) {
+                hovered = node;
+            }
+        }
+
+        c.disableScissor();
+
+        // Fenster-Rahmen und Titel wie im Original
+        c.drawTexture(RenderPipelines.GUI_TEXTURED, WINDOW, wx, wy, 0.0f, 0.0f, WINDOW_W, WINDOW_H, 256, 256);
+        c.drawText(textRenderer, Text.translatable("levelstats.ui.title"), wx + 8, wy + 6, 0xFF404040, false);
+
+        // XP-Level, Skillpunkte und Hinweis unter dem Fenster
+        Text info = Text.translatable("levelstats.ui.xp", xpLevel())
+                .append(Text.literal("   |   "))
+                .append(Text.translatable("levelstats.ui.points", LevelStatsClient.stats.points()));
+        c.drawTextWithShadow(textRenderer, info, wx, wy + WINDOW_H + 6, 0xFFFFFFFF);
+        c.drawTextWithShadow(textRenderer, Text.translatable("levelstats.ui.scroll_hint"), wx, wy + WINDOW_H + 18, 0xFFAAAAAA);
+
+        // Beschreibung beim Drüberfahren
+        if (hovered != null) {
+            drawTooltip(c, hovered, px + originX + hovered.x, py + originY + hovered.y);
+        }
     }
 
-    private void hLine(DrawContext c, int x1, int x2, int y, int color) {
-        c.fill(Math.min(x1, x2), y - 1, Math.max(x1, x2) + 1, y + 1, color);
+    private static void hLine(DrawContext c, int x1, int x2, int y, int color) {
+        c.fill(Math.min(x1, x2), y, Math.max(x1, x2) + 1, y + 1, color);
     }
 
-    private void vLine(DrawContext c, int x, int y1, int y2, int color) {
-        c.fill(x - 1, y1, x + 1, y2, color);
+    private static void vLine(DrawContext c, int x, int y1, int y2, int color) {
+        c.fill(x, Math.min(y1, y2), x + 1, Math.max(y1, y2) + 1, color);
     }
 
-    private void centered(DrawContext c, Text t, int cx, int y, int color) {
-        c.drawTextWithShadow(textRenderer, t, cx - textRenderer.getWidth(t) / 2, y, color);
+    /** Verbindungslinien wie im Advancement-Menü: erst schwarzer Rand, dann weiße Linie. */
+    private void drawLines(DrawContext c, int px, int py, boolean border) {
+        int color = border ? 0xFF000000 : 0xFFFFFFFF;
+        for (Node node : nodes) {
+            Node p = node.parent;
+            if (p == null) continue;
+
+            int i = px + originX + p.x + 13;
+            int j = px + originX + p.x + 26 + 4;
+            int k = py + originY + p.y + 13;
+            int l = px + originX + node.x + 13;
+            int m = py + originY + node.y + 13;
+
+            if (border) {
+                hLine(c, j, i, k - 1, color);
+                hLine(c, j + 1, i, k, color);
+                hLine(c, j, i, k + 1, color);
+                hLine(c, l, j - 1, m - 1, color);
+                hLine(c, l, j - 1, m, color);
+                hLine(c, l, j - 1, m + 1, color);
+                vLine(c, j - 1, m, k, color);
+                vLine(c, j + 1, m, k, color);
+            } else {
+                hLine(c, j, i, k, color);
+                hLine(c, l, j, m, color);
+                vLine(c, j, m, k, color);
+            }
+        }
+    }
+
+    private void addWrapped(List<Line> out, Text text, int color) {
+        for (OrderedText line : textRenderer.wrapLines(text, 180)) {
+            out.add(new Line(line, color));
+        }
+    }
+
+    /** Beschreibungsbox wie im Advancement-Menü: Titelleiste mit Symbol, darunter der Beschreibungstext. */
+    private void drawTooltip(DrawContext c, Node node, int ax, int ay) {
+        boolean done = obtained(node);
+        Text title = node.type == null ? Text.translatable("levelstats.ui.title") : node.type.displayText();
+
+        List<Line> lines = new ArrayList<>();
+        if (node.type == null) {
+            addWrapped(lines, Text.translatable("levelstats.info.root"), DESCRIPTION_GRAY);
+        } else {
+            StatType type = node.type;
+            int level = LevelStatsClient.stats.get(type);
+            addWrapped(lines, Text.translatable("levelstats.info." + type.id), DESCRIPTION_GRAY);
+            addWrapped(lines, Text.translatable("levelstats.ui.level_long", level, type.maxLevel), 0xFFFFFFFF);
+            addWrapped(lines, Text.translatable("levelstats.ui.now", type.describe(level)), 0xFFFFFF55);
+            if (level >= type.maxLevel) {
+                addWrapped(lines, Text.translatable("levelstats.ui.maxed"), 0xFF55FF55);
+            } else {
+                int goal = node.target < 0 ? level + 1 : Math.max(level + 1, node.target);
+                goal = Math.min(goal, type.maxLevel);
+                int cost = type.costBetween(level, goal);
+                boolean affordable = available() >= cost;
+                addWrapped(lines, Text.translatable("levelstats.ui.goal", goal, type.describe(goal)), 0xFF55FFFF);
+                addWrapped(lines, Text.translatable("levelstats.ui.cost", cost), affordable ? 0xFF55FF55 : 0xFFFF5555);
+            }
+        }
+
+        int maxLine = 0;
+        for (Line line : lines) {
+            maxLine = Math.max(maxLine, textRenderer.getWidth(line.text()));
+        }
+        int boxW = Math.max(Math.max(textRenderer.getWidth(title) + 42, maxLine + 14), 120);
+        int bodyH = 32 + lines.size() * 9;
+
+        // Wie im Original: zu weit rechts -> Box nach links, zu weit unten -> Beschreibung nach oben
+        boolean flipped = ax + boxW + 26 >= width;
+        boolean bodyUp = ay + bodyH > height - 4;
+        int bx = flipped ? ax - boxW + 26 + 6 : ax;
+        int bodyTop = bodyUp ? ay + 26 - bodyH : ay;
+
+        c.drawGuiTexture(RenderPipelines.GUI_TEXTURED, TITLE_BOX, bx, bodyTop, boxW, bodyH);
+        c.drawGuiTexture(RenderPipelines.GUI_TEXTURED, done ? BOX_OBTAINED : BOX_UNOBTAINED, bx, ay, boxW, 26);
+        c.drawGuiTexture(RenderPipelines.GUI_TEXTURED, node.frame.sprite(done), ax + 3, ay, 26, 26);
+        c.drawItem(new ItemStack(node.icon), ax + 8, ay + 5);
+
+        c.drawTextWithShadow(textRenderer, title, flipped ? bx + 5 : ax + 32, ay + 9, 0xFFFFFFFF);
+
+        int textY = (bodyUp ? bodyTop : ay + 26) + 3;
+        for (Line line : lines) {
+            c.drawTextWithShadow(textRenderer, line.text(), bx + 5, textY, line.color());
+            textY += 9;
+        }
     }
 }

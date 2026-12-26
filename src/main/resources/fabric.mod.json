@@ -3,7 +3,7 @@
   "id": "levelstats",
   "version": "${version}",
   "name": "Level Stats",
-  "description": "Tausche XP-Level gegen dauerhafte Verbesserungen von Leben, Schaden, Tempo, Hunger und Ausweichen.",
+  "description": "Trade XP levels for permanent skills in an Advancement-style skill tree: resistance, health, damage, speed, dodge, fall damage, water breathing, saturation, fire resistance and a super-jump boost. German and English.",
   "authors": [
     "Du"
   ],

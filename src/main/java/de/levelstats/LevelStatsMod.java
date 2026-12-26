@@ -16,6 +16,7 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.entity.attribute.EntityAttributeInstance;
 import net.minecraft.entity.attribute.EntityAttributeModifier;
 import net.minecraft.entity.player.HungerManager;
+import net.minecraft.network.packet.s2c.play.EntityVelocityUpdateS2CPacket;
 import net.minecraft.registry.tag.DamageTypeTags;
 import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.command.ServerCommandSource;
@@ -261,7 +262,8 @@ public class LevelStatsMod implements ModInitializer {
         LAST_BOOST.put(player.getUuid(), now);
         Vec3d velocity = player.getVelocity();
         player.setVelocity(velocity.x, StatType.boostVelocity(level), velocity.z);
-        player.velocityModified = true; // sorgt dafür, dass der Client die neue Geschwindigkeit bekommt
+        // Der Client bekommt die neue Geschwindigkeit per Paket (so funktioniert auch Rückstoß)
+        player.networkHandler.sendPacket(new EntityVelocityUpdateS2CPacket(player));
     }
 
     /** Schickt die aktuellen Level an das Skill-Menü des Spielers (nur wenn die Mod auch dort installiert ist). */
